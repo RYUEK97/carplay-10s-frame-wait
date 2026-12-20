@@ -1158,7 +1158,7 @@ static int cmd_fix(const char *logdir, const char *lib, int once)
 {
     struct scanres r;
     struct seen seen[64];
-    int nseen = 0, patched_total = 0;
+    int nseen = 0, patched_total = 0, slow = 0;
     const char *base = strrchr(lib, '/') ? strrchr(lib, '/') + 1 : lib;
     set_logdir(logdir);
     signal(SIGTERM, on_sig);
@@ -1236,6 +1236,7 @@ static int cmd_fix(const char *logdir, const char *lib, int once)
                 if (mem_read(pid, addr, b, 10) != 0) {
                     if (++seen[idx].tries >= 3) {
                         seen[idx].done = 1;
+                        slow = 1;
                         ev("FAIL pid=%d (%s) cannot read memory: %s", pid, comm, strerror(errno));
                     }
                     continue;
@@ -1260,10 +1261,12 @@ static int cmd_fix(const char *logdir, const char *lib, int once)
                     }
                     if (ok && mem_read(pid, addr, b, 10) == 0 && memcmp(b, WAIT_PATCH, 10) == 0) {
                         seen[idx].done = 1;
+                        slow = 1;
                         patched_total++;
                         ev("PATCHED pid=%d (%s) 200 ms -> 10 s via %s at 0x%lx (file offset 0x%x)", pid, comm, how, addr, r.stock_off);
                     } else if (++seen[idx].tries >= 3) {
                         seen[idx].done = 1;
+                        slow = 1;
                         ev("FAIL pid=%d (%s) could not write (procmem: %s, ptrace: %s)", pid, comm, strerror(e1), strerror(errno));
                     }
                 }
@@ -1273,7 +1276,8 @@ static int cmd_fix(const char *logdir, const char *lib, int once)
             closedir(d);
         if (once)
             break;
-        sleep(1);
+        /* after the first PATCHED or FAIL, poll every 60 s instead of every 1 s */
+        sleep(slow ? 60 : 1);
     }
     ev("STOP fix patched=%d", patched_total);
     return 0;
