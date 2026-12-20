@@ -1151,14 +1151,20 @@ struct seen {
     int pid;
     unsigned long long start;
     int tries;
-    int done;
+    int done;  /* PATCHED, ALREADY, REFUSE or FAIL: never touched again */
+    int alive; /* seen in the current /proc scan */
+    int gone;  /* was done, then disappeared (logged once) */
 };
+
+#define FIX_FAST_S 1
+#define FIX_SLOW_S 60
 
 static int cmd_fix(const char *logdir, const char *lib, int once)
 {
     struct scanres r;
     struct seen seen[64];
-    int nseen = 0, patched_total = 0, slow = 0;
+    int nseen = 0, patched_total = 0;
+    int64_t gone_at = -1;
     const char *base = strrchr(lib, '/') ? strrchr(lib, '/') + 1 : lib;
     set_logdir(logdir);
     signal(SIGTERM, on_sig);
@@ -1180,10 +1186,15 @@ static int cmd_fix(const char *logdir, const char *lib, int once)
     while (!g_stop) {
         DIR *d = opendir("/proc");
         struct dirent *de;
+        int i, done_alive = 0, pending = 0, done_before = 0, done_after = 0;
+        for (i = 0; i < nseen; i++) {
+            seen[i].alive = 0;
+            done_before += seen[i].done;
+        }
         while (d && (de = readdir(d)) != NULL) {
             char path[64], line[512];
             FILE *f;
-            int pid, i, idx = -1;
+            int pid, idx = -1;
             unsigned long long st;
             unsigned long s = 0, e, o, addr = 0;
             char perms[8];
@@ -1213,14 +1224,18 @@ static int cmd_fix(const char *logdir, const char *lib, int once)
             for (i = 0; i < nseen; i++)
                 if (seen[i].pid == pid && seen[i].start == st)
                     idx = i;
-            if (idx >= 0 && seen[idx].done)
-                continue;
-            if (idx < 0) {
+            if (idx >= 0) {
+                seen[idx].alive = 1;
+                if (seen[idx].done)
+                    continue;
+            } else {
                 idx = nseen < 64 ? nseen++ : 63;
                 seen[idx].pid = pid;
                 seen[idx].start = st;
                 seen[idx].tries = 0;
                 seen[idx].done = 0;
+                seen[idx].alive = 1;
+                seen[idx].gone = 0;
             }
             {
                 uint8_t b[10];
@@ -1236,7 +1251,6 @@ static int cmd_fix(const char *logdir, const char *lib, int once)
                 if (mem_read(pid, addr, b, 10) != 0) {
                     if (++seen[idx].tries >= 3) {
                         seen[idx].done = 1;
-                        slow = 1;
                         ev("FAIL pid=%d (%s) cannot read memory: %s", pid, comm, strerror(errno));
                     }
                     continue;
@@ -1261,12 +1275,10 @@ static int cmd_fix(const char *logdir, const char *lib, int once)
                     }
                     if (ok && mem_read(pid, addr, b, 10) == 0 && memcmp(b, WAIT_PATCH, 10) == 0) {
                         seen[idx].done = 1;
-                        slow = 1;
                         patched_total++;
                         ev("PATCHED pid=%d (%s) 200 ms -> 10 s via %s at 0x%lx (file offset 0x%x)", pid, comm, how, addr, r.stock_off);
                     } else if (++seen[idx].tries >= 3) {
                         seen[idx].done = 1;
-                        slow = 1;
                         ev("FAIL pid=%d (%s) could not write (procmem: %s, ptrace: %s)", pid, comm, strerror(e1), strerror(errno));
                     }
                 }
@@ -1276,8 +1288,40 @@ static int cmd_fix(const char *logdir, const char *lib, int once)
             closedir(d);
         if (once)
             break;
-        /* after the first PATCHED or FAIL, poll every 60 s instead of every 1 s */
-        sleep(slow ? 60 : 1);
+        for (i = 0; i < nseen; i++) {
+            if (seen[i].alive && seen[i].done)
+                done_alive = 1;
+            else if (seen[i].alive)
+                pending = 1;
+            else if (seen[i].done && !seen[i].gone) {
+                seen[i].gone = 1;
+                gone_at = mono_ms();
+                ev("GONE pid=%d exited; polling every %d s for its successor", seen[i].pid, FIX_FAST_S);
+            }
+            done_after += seen[i].done;
+        }
+        /* fast polling after a GONE ends when a process reaches a final result (its
+           successor was handled) or after 60 s */
+        if (gone_at >= 0 && (done_after > done_before || mono_ms() - gone_at >= FIX_SLOW_S * 1000))
+            gone_at = -1;
+        if (!done_alive || pending || gone_at >= 0) {
+            /* no final result yet, or a handled process exited in the last 60 s */
+            sleep(FIX_FAST_S);
+            continue;
+        }
+        /* every process holding the library has a final result (PATCHED, ALREADY, REFUSE
+           or FAIL): the full /proc scan waits 60 s, but those processes are checked every
+           second (one /proc/<pid>/stat each), and the scan runs at once when one exits,
+           so a restarted DiPO is still caught within about a second */
+        {
+            int k, exited = 0;
+            for (k = 0; k < FIX_SLOW_S && !g_stop && !exited; k++) {
+                sleep(1);
+                for (i = 0; i < nseen; i++)
+                    if (seen[i].alive && seen[i].done && proc_start(seen[i].pid) != seen[i].start)
+                        exited = 1;
+            }
+        }
     }
     ev("STOP fix patched=%d", patched_total);
     return 0;
