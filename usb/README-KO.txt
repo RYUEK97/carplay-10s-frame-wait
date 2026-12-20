@@ -1,4 +1,4 @@
-CarPlay 10s Frame Wait 1.0.2 (local.carplay.wait10s) - 단독 설치용
+CarPlay 10s Frame Wait 1.0.3 (local.carplay.wait10s) - 단독 설치용
 
 [설치]
 NEMESIS.data 와 packages 폴더를 FAT32 USB 루트에 복사 -> 차에 연결 -> 설치 확인
