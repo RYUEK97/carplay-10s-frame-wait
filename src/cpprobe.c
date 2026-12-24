@@ -1157,7 +1157,8 @@ struct seen {
 };
 
 #define FIX_FAST_S 1
-#define FIX_SLOW_S 60
+#define FIX_SLOW_S 300 /* full /proc scan once every process has a final result */
+#define FIX_GONE_S 60  /* fast polling after a GONE, at most this long */
 
 static int cmd_fix(const char *logdir, const char *lib, int once)
 {
@@ -1302,7 +1303,7 @@ static int cmd_fix(const char *logdir, const char *lib, int once)
         }
         /* fast polling after a GONE ends when a process reaches a final result (its
            successor was handled) or after 60 s */
-        if (gone_at >= 0 && (done_after > done_before || mono_ms() - gone_at >= FIX_SLOW_S * 1000))
+        if (gone_at >= 0 && (done_after > done_before || mono_ms() - gone_at >= FIX_GONE_S * 1000))
             gone_at = -1;
         if (!done_alive || pending || gone_at >= 0) {
             /* no final result yet, or a handled process exited in the last 60 s */
@@ -1310,7 +1311,7 @@ static int cmd_fix(const char *logdir, const char *lib, int once)
             continue;
         }
         /* every process holding the library has a final result (PATCHED, ALREADY, REFUSE
-           or FAIL): the full /proc scan waits 60 s, but those processes are checked every
+           or FAIL): the full /proc scan waits 5 min, but those processes are checked every
            second (one /proc/<pid>/stat each), and the scan runs at once when one exits,
            so a restarted DiPO is still caught within about a second */
         {
