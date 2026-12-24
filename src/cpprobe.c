@@ -1159,6 +1159,7 @@ struct seen {
 #define FIX_FAST_S 1
 #define FIX_SLOW_S 300 /* full /proc scan once every process has a final result */
 #define FIX_GONE_S 60  /* fast polling after a GONE, at most this long */
+#define FIX_CHECK_S 60 /* liveness check of handled processes between full scans */
 
 static int cmd_fix(const char *logdir, const char *lib, int once)
 {
@@ -1312,12 +1313,12 @@ static int cmd_fix(const char *logdir, const char *lib, int once)
         }
         /* every process holding the library has a final result (PATCHED, ALREADY, REFUSE
            or FAIL): the full /proc scan waits 5 min, but those processes are checked every
-           second (one /proc/<pid>/stat each), and the scan runs at once when one exits,
-           so a restarted DiPO is still caught within about a second */
+           minute (one /proc/<pid>/stat each), and the scan runs at once when one exits,
+           so a restarted DiPO is caught within about a minute */
         {
             int k, exited = 0;
-            for (k = 0; k < FIX_SLOW_S && !g_stop && !exited; k++) {
-                sleep(1);
+            for (k = 0; k < FIX_SLOW_S && !g_stop && !exited; k += FIX_CHECK_S) {
+                sleep(FIX_CHECK_S);
                 for (i = 0; i < nseen; i++)
                     if (seen[i].alive && seen[i].done && proc_start(seen[i].pid) != seen[i].start)
                         exited = 1;
